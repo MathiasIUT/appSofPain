@@ -3,8 +3,8 @@ import * as Sharing from 'expo-sharing';
 import { Platform } from 'react-native';
 import { getAccountingDate } from './accountingDate';
 
-export async function generateMonthlyBonPdf(client, date, orders, adjustments = []) {
-  const html = buildHtml(client, date, orders, adjustments);
+export async function generateMonthlyBonPdf(client, date, orders, adjustments = [], periodLabel = null) {
+  const html = buildHtml(client, date, orders, adjustments, periodLabel);
 
   if (Platform.OS === 'web') {
     const printWindow = window.open('', '_blank', 'width=960,height=760');
@@ -28,7 +28,7 @@ export async function generateMonthlyBonPdf(client, date, orders, adjustments = 
     const clientName = client.nom_societe
       || [client.prenom, client.nom].filter(Boolean).join('_')
       || 'Client';
-    const monthStr = date.toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' });
+    const monthStr = periodLabel || date.toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' });
     await Sharing.shareAsync(uri, {
       mimeType: 'application/pdf',
       dialogTitle: `Bon mensuel — ${clientName} — ${monthStr}`,
@@ -38,8 +38,8 @@ export async function generateMonthlyBonPdf(client, date, orders, adjustments = 
   return uri;
 }
 
-export async function generateMonthlyBonPdfBase64(client, date, orders, adjustments = []) {
-  const html = buildHtml(client, date, orders, adjustments);
+export async function generateMonthlyBonPdfBase64(client, date, orders, adjustments = [], periodLabel = null) {
+  const html = buildHtml(client, date, orders, adjustments, periodLabel);
 
   if (Platform.OS === 'web') {
     try {
@@ -89,13 +89,12 @@ const LOGO = 'https://zoemyisrqqfybgfnnlay.supabase.co/storage/v1/object/public/
 const COLOR_PRIMARY = '#C4924A';
 const COLOR_PRIMARY_LIGHT = '#FFF6EC';
 
-function buildHtml(client, date, orders, adjustments = []) {
+function buildHtml(client, date, orders, adjustments = [], periodLabel = null) {
   const clientName = client.nom_societe
     || [client.prenom, client.nom].filter(Boolean).join(' ')
     || 'Client inconnu';
 
-  const monthLabel = date.toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' });
-  const monthLabelCap = monthLabel.charAt(0).toUpperCase() + monthLabel.slice(1);
+  const monthLabel = periodLabel || date.toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' });
   const printDate = fmtDate(new Date());
   const totalMois = orders.reduce((acc, o) => acc + Number(o.total_ht || 0), 0)
     + adjustments.reduce((acc, item) => acc + Number(item.quantity || 0) * Number(item.unit_price_ht || 0), 0);
@@ -183,7 +182,7 @@ function buildHtml(client, date, orders, adjustments = []) {
 <head>
 <meta charset="UTF-8">
 <meta name="format-detection" content="telephone=no, date=no, address=no, email=no">
-<title>Bon mensuel — ${esc(clientName)} — ${esc(monthLabelCap)}</title>
+<title>Bon comptable — ${esc(clientName)} — ${esc(monthLabel)}</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body { font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; background: #FFFFFF; color: #1A1A1A; }
@@ -204,7 +203,7 @@ function buildHtml(client, date, orders, adjustments = []) {
           </td>
           <td width="50%" align="right">
             <div style="font-size:18px;font-weight:900;text-transform:uppercase;color:#1A1A1A;letter-spacing:1px;">Bon Mensuel</div>
-            <div style="font-size:13px;font-weight:700;color:${COLOR_PRIMARY};margin-top:3px;">${esc(monthLabelCap)}</div>
+            <div style="font-size:13px;font-weight:700;color:${COLOR_PRIMARY};margin-top:3px;">${esc(monthLabel)}</div>
             <div style="font-size:8px;color:#999;margin-top:3px;">Imprimé le ${esc(printDate)}</div>
           </td>
         </tr>
@@ -241,7 +240,7 @@ function buildHtml(client, date, orders, adjustments = []) {
           </td>
           <td width="8"></td>
           <td style="background:#F5F5F5;border:1px solid #DDD;border-radius:20px;padding:3px 12px;font-size:9px;color:#666;">
-            Période : <strong style="color:#1A1A1A;">${esc(monthLabelCap)}</strong>
+            Période : <strong style="color:#1A1A1A;">${esc(monthLabel)}</strong>
           </td>
         </tr>
       </table>
@@ -251,7 +250,7 @@ function buildHtml(client, date, orders, adjustments = []) {
   <!-- Commandes -->
   ${orders.length > 0 ? ordersRows : `
   <tr>
-    <td style="padding:20px;text-align:center;color:#999;font-style:italic;">Aucune commande ce mois-ci.</td>
+    <td style="padding:20px;text-align:center;color:#999;font-style:italic;">Aucune commande sur cette période.</td>
   </tr>
   `}
 
@@ -278,7 +277,7 @@ function buildHtml(client, date, orders, adjustments = []) {
       <table width="100%" cellpadding="0" cellspacing="0">
         <tr>
           <td align="right">
-            <span style="font-size:11px;font-weight:700;color:#666;text-transform:uppercase;letter-spacing:1px;margin-right:12px;">Total du mois</span>
+            <span style="font-size:11px;font-weight:700;color:#666;text-transform:uppercase;letter-spacing:1px;margin-right:12px;">Total période</span>
             <span style="font-size:22px;font-weight:900;color:${COLOR_PRIMARY};">${n2(totalMois)} €</span>
             <span style="font-size:9px;color:#666;margin-left:4px;">HT</span>
           </td>
@@ -290,7 +289,7 @@ function buildHtml(client, date, orders, adjustments = []) {
   <!-- Pied de page -->
   <tr>
     <td style="padding-top:16px;border-top:1px solid #DDD;margin-top:14px;font-size:8px;color:#999;text-align:center;">
-      Document généré automatiquement par SofPain · ${esc(monthLabelCap)} · ${esc(clientName)}
+      Document généré automatiquement par SofPain · ${esc(monthLabel)} · ${esc(clientName)}
     </td>
   </tr>
 

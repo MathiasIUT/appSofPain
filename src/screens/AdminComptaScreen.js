@@ -18,18 +18,42 @@ import { generateMonthlyBonPdf, generateMonthlyBonPdfBase64 } from '../utils/gen
 import { exportComptaExcel, exportMonthlyBonExcel, exportSage50CSV } from '../utils/exportExcel';
 import ConfirmModal from '../components/ConfirmModal';
 import {
-  applyAccountingMonthFilter,
-  filterOrdersByAccountingMonth,
+  applyAccountingPeriodFilter,
+  fetchAllRows,
+  filterOrdersByAccountingPeriod,
+  formatAccountingDateInput,
   getAccountingDate,
+  parseAccountingDateInput,
+  toLocalIsoDate,
 } from '../utils/accountingDate';
 
 const n2 = (v) => Number(v ?? 0).toFixed(2);
+const getMonthStart = (year, month) => toLocalIsoDate(new Date(year, month, 1));
+const getMonthEnd = (year, month) => toLocalIsoDate(new Date(year, month + 1, 0));
+const formatPeriodLabel = (startDate, endDate) => (
+  `Du ${formatAccountingDateInput(startDate)} au ${formatAccountingDateInput(endDate)}`
+);
 
 export default function AdminComptaScreen({ fixedComptaType = 'frais' }) {
   const { width } = useWindowDimensions();
   const isMobile = width < 700;
   const [loading, setLoading] = useState(true);
-  const [currentDate, setCurrentDate] = useState(new Date());
+  const [periodStart, setPeriodStart] = useState(() => {
+    const now = new Date();
+    return getMonthStart(now.getFullYear(), now.getMonth());
+  });
+  const [periodEnd, setPeriodEnd] = useState(() => {
+    const now = new Date();
+    return getMonthEnd(now.getFullYear(), now.getMonth());
+  });
+  const [startDateInput, setStartDateInput] = useState(() => {
+    const now = new Date();
+    return formatAccountingDateInput(getMonthStart(now.getFullYear(), now.getMonth()));
+  });
+  const [endDateInput, setEndDateInput] = useState(() => {
+    const now = new Date();
+    return formatAccountingDateInput(getMonthEnd(now.getFullYear(), now.getMonth()));
+  });
 
   const [livreurs, setLivreurs] = useState([]);
   const [products, setProducts] = useState([]);
@@ -51,39 +75,41 @@ export default function AdminComptaScreen({ fixedComptaType = 'frais' }) {
 
   useEffect(() => {
     loadData();
-  }, [currentDate]);
+  }, [periodStart, periodEnd]);
 
   const loadData = async () => {
     setLoading(true);
     try {
-      const accountingOrdersQuery = applyAccountingMonthFilter(
+      const accountingOrdersQuery = applyAccountingPeriodFilter(
         supabase
           .from('orders')
           .select('id, client_id, client_nom, client_uuid_snapshot, total_ht, type_commande, date_commande, date_livraison_souhaitee, date_livraison_reelle, order_items(product_id, quantite, prix_unitaire_ht)')
           .is('deleted_at', null)
-          .neq('statut', 'annulee'),
-        currentDate
+          .neq('statut', 'annulee')
+          .order('id', { ascending: true }),
+        periodStart,
+        periodEnd
       );
 
-      const [livRes, prodRes, cliRes, pricesRes, ordRes] = await Promise.all([
+      const [livRes, prodRes, clientData, pricesRes, orderData] = await Promise.all([
         supabase.from('livreurs').select('*').eq('actif', true),
         supabase.from('products').select('*, category:categories(slug)').eq('actif', true).order('ordre', { ascending: true }).order('nom'),
-        supabase.from('profiles').select('*').eq('role', 'client'),
+        fetchAllRows(
+          supabase.from('profiles').select('*').eq('role', 'client').order('id', { ascending: true })
+        ),
         supabase.from('client_prices').select('*'),
-        accountingOrdersQuery
+        fetchAllRows(accountingOrdersQuery)
       ]);
 
       if (livRes.error) throw livRes.error;
       if (prodRes.error) throw prodRes.error;
-      if (cliRes.error) throw cliRes.error;
       if (pricesRes.error) throw pricesRes.error;
-      if (ordRes.error) throw ordRes.error;
 
       setLivreurs(livRes.data || []);
       setProducts(prodRes.data || []);
-      setClients(cliRes.data || []);
+      setClients(clientData);
       setClientPrices(pricesRes.data || []);
-      setOrders(filterOrdersByAccountingMonth(ordRes.data || [], currentDate));
+      setOrders(filterOrdersByAccountingPeriod(orderData, periodStart, periodEnd));
 
     } catch (err) {
       console.error('Erreur chargement compta:', err);
@@ -92,21 +118,34 @@ export default function AdminComptaScreen({ fixedComptaType = 'frais' }) {
     }
   };
 
-  const handlePrevMonth = () => {
-    setCurrentDate(new Date(currentDate.getFullYear(), currentDate.getMonth() - 1, 1));
+  const setMonthPeriod = (monthOffset) => {
+    const [year, month] = periodStart.split('-').map(Number);
+    const target = new Date(year, month - 1 + monthOffset, 1);
+    const start = getMonthStart(target.getFullYear(), target.getMonth());
+    const end = getMonthEnd(target.getFullYear(), target.getMonth());
+    setPeriodStart(start);
+    setPeriodEnd(end);
+    setStartDateInput(formatAccountingDateInput(start));
+    setEndDateInput(formatAccountingDateInput(end));
   };
 
-  const handleNextMonth = () => {
-    setCurrentDate(new Date(currentDate.getFullYear(), currentDate.getMonth() + 1, 1));
+  const handleApplyPeriod = () => {
+    const start = parseAccountingDateInput(startDateInput);
+    const end = parseAccountingDateInput(endDateInput);
+    if (!start || !end || start > end) {
+      showAlert('Période invalide', 'Saisis deux dates valides au format JJ/MM/AAAA, avec la date de début avant ou égale à la date de fin.');
+      return;
+    }
+    setPeriodStart(start);
+    setPeriodEnd(end);
   };
 
-  const monthLabel = currentDate.toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' });
-  const monthLabelCap = monthLabel.charAt(0).toUpperCase() + monthLabel.slice(1);
+  const periodLabel = formatPeriodLabel(periodStart, periodEnd);
 
   const handleExportExcel = async () => {
     setExportingExcel(true);
     try {
-      exportComptaExcel(tableData.rows, tableData.displayProducts, monthLabelCap, livreurs);
+      exportComptaExcel(tableData.rows, tableData.displayProducts, periodLabel, livreurs);
     } catch (err) {
       console.error('Erreur export Excel compta :', err);
     } finally {
@@ -144,7 +183,7 @@ export default function AdminComptaScreen({ fixedComptaType = 'frais' }) {
   const handleExportSage = async () => {
     setExportingSage(true);
     try {
-      await exportSage50CSV(monthLabelCap, currentDate);
+      await exportSage50CSV(periodLabel, periodStart, periodEnd);
     } catch (err) {
       console.error('Erreur export Sage 50 :', err);
     } finally {
@@ -311,7 +350,7 @@ export default function AdminComptaScreen({ fixedComptaType = 'frais' }) {
       <View style={[styles.header, isMobile && styles.headerMobile]}>
         <View>
           <Text style={styles.title}>Comptabilité {fixedComptaType === 'surgele' ? 'Surgelé' : 'Frais'}</Text>
-          {!isMobile && <Text style={styles.subtitle}>Bilan par livreur et par mois</Text>}
+          {!isMobile && <Text style={styles.subtitle}>Bilan par livreur et par période</Text>}
         </View>
 
         <View style={[styles.headerRow2, isMobile && styles.headerRow2Mobile]}>
@@ -335,14 +374,35 @@ export default function AdminComptaScreen({ fixedComptaType = 'frais' }) {
             </TouchableOpacity>
           </View>
 
-          <View style={styles.datePicker}>
-            <TouchableOpacity style={styles.dateBtn} onPress={handlePrevMonth}>
+          <View style={[styles.periodPicker, isMobile && styles.periodPickerMobile]}>
+            <TouchableOpacity style={styles.dateBtn} onPress={() => setMonthPeriod(-1)} accessibilityLabel="Mois précédent">
               <Text style={styles.dateBtnText}>◀</Text>
             </TouchableOpacity>
-            <View style={styles.dateLabelWrap}>
-              <Text style={styles.dateLabel}>{monthLabel.charAt(0).toUpperCase() + monthLabel.slice(1)}</Text>
-            </View>
-            <TouchableOpacity style={styles.dateBtn} onPress={handleNextMonth}>
+            <TextInput
+              style={styles.periodInput}
+              value={startDateInput}
+              onChangeText={setStartDateInput}
+              placeholder="JJ/MM/AAAA"
+              keyboardType="numbers-and-punctuation"
+              accessibilityLabel="Date de début"
+            />
+            <Text style={styles.periodSeparator}>au</Text>
+            <TextInput
+              style={styles.periodInput}
+              value={endDateInput}
+              onChangeText={setEndDateInput}
+              placeholder="JJ/MM/AAAA"
+              keyboardType="numbers-and-punctuation"
+              accessibilityLabel="Date de fin"
+            />
+            <TouchableOpacity
+              style={styles.periodApplyButton}
+              onPress={handleApplyPeriod}
+              accessibilityLabel="Appliquer la période"
+            >
+              <Text style={styles.periodApplyText}>OK</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.dateBtn} onPress={() => setMonthPeriod(1)} accessibilityLabel="Mois suivant">
               <Text style={styles.dateBtnText}>▶</Text>
             </TouchableOpacity>
           </View>
@@ -571,7 +631,9 @@ export default function AdminComptaScreen({ fixedComptaType = 'frais' }) {
             {bonClient && (
               <BonMensuelModal
                 client={bonClient}
-                currentDate={currentDate}
+                periodStart={periodStart}
+                periodEnd={periodEnd}
+                periodLabel={periodLabel}
                 products={tableData.displayProducts}
                 clientPrices={clientPrices}
                 comptaType={fixedComptaType}
@@ -586,7 +648,17 @@ export default function AdminComptaScreen({ fixedComptaType = 'frais' }) {
   );
 }
 
-function BonMensuelModal({ client, currentDate, products, clientPrices, comptaType, onOrdersChanged, onClose }) {
+function BonMensuelModal({
+  client,
+  periodStart,
+  periodEnd,
+  periodLabel,
+  products,
+  clientPrices,
+  comptaType,
+  onOrdersChanged,
+  onClose,
+}) {
   const [orders, setOrders] = useState([]);
   const [adjustments, setAdjustments] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -610,8 +682,12 @@ function BonMensuelModal({ client, currentDate, products, clientPrices, comptaTy
     ? (client._orphan_name || 'Client supprimé')
     : (client.nom_societe || [client.prenom, client.nom].filter(Boolean).join(' ') || 'Client');
 
-  const monthLabel = currentDate.toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' });
-  const monthLabelCap = monthLabel.charAt(0).toUpperCase() + monthLabel.slice(1);
+  const isFullMonth = (() => {
+    const [year, month] = periodStart.split('-').map(Number);
+    return periodStart === toLocalIsoDate(new Date(year, month - 1, 1))
+      && periodEnd === toLocalIsoDate(new Date(year, month, 0));
+  })();
+  const billMonth = isFullMonth ? `${periodStart.slice(0, 7)}-01` : null;
 
   const totalMois = orders.reduce((acc, o) => acc + Number(o.total_ht || 0), 0)
     + adjustments.reduce((acc, item) => acc + Number(item.quantity || 0) * Number(item.unit_price_ht || 0), 0);
@@ -622,14 +698,16 @@ function BonMensuelModal({ client, currentDate, products, clientPrices, comptaTy
     (async () => {
       setLoading(true);
       try {
-        let query = applyAccountingMonthFilter(
+        let query = applyAccountingPeriodFilter(
           supabase
             .from('orders')
             .select('id, numero, date_commande, date_livraison_souhaitee, date_livraison_reelle, total_ht, order_items(product_id, product_nom, quantite, increment, prix_unitaire_ht, tva_pourcent, products(nom))')
             .is('deleted_at', null)
             .neq('statut', 'annulee')
-            .eq('type_commande', comptaType),
-          currentDate
+            .eq('type_commande', comptaType)
+            .order('id', { ascending: true }),
+          periodStart,
+          periodEnd
         );
 
         if (isOrphan) {
@@ -642,25 +720,26 @@ function BonMensuelModal({ client, currentDate, products, clientPrices, comptaTy
           query = query.eq('client_id', client.id);
         }
 
-        const monthStart = `${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, '0')}-01`;
-        let adjustmentQuery = supabase
+        let adjustmentQuery = billMonth ? supabase
             .from('monthly_bill_adjustments')
             .select('*')
-            .eq('bill_month', monthStart)
+            .eq('bill_month', billMonth)
             .eq('compta_type', comptaType)
-            .order('created_at', { ascending: true });
-        if (isOrphan) {
+            .order('created_at', { ascending: true }) : null;
+        if (adjustmentQuery && isOrphan) {
           adjustmentQuery = adjustmentQuery.is('client_id', null);
           adjustmentQuery = client._orphan_uuid
             ? adjustmentQuery.eq('client_uuid_snapshot', client._orphan_uuid)
             : adjustmentQuery.eq('client_name', clientName);
-        } else {
+        } else if (adjustmentQuery) {
           adjustmentQuery = adjustmentQuery.eq('client_id', client.id);
         }
-        const [ordersResult, adjustmentsResult] = await Promise.all([query, adjustmentQuery]);
-        if (ordersResult.error) throw ordersResult.error;
+        const [ordersData, adjustmentsResult] = await Promise.all([
+          fetchAllRows(query),
+          adjustmentQuery || Promise.resolve({ data: [] }),
+        ]);
         if (adjustmentsResult.error) throw adjustmentsResult.error;
-        setOrders(filterOrdersByAccountingMonth(ordersResult.data || [], currentDate).sort((a, b) => (
+        setOrders(filterOrdersByAccountingPeriod(ordersData, periodStart, periodEnd).sort((a, b) => (
           new Date(getAccountingDate(a)) - new Date(getAccountingDate(b))
         )));
         setAdjustments(adjustmentsResult.data || []);
@@ -671,7 +750,7 @@ function BonMensuelModal({ client, currentDate, products, clientPrices, comptaTy
         setLoading(false);
       }
     })();
-  }, [client.id, client._orphan_name, client._orphan_uuid, currentDate, comptaType, isOrphan]);
+  }, [client.id, client._orphan_name, client._orphan_uuid, periodStart, periodEnd, comptaType, isOrphan, billMonth]);
 
   const openAdjustmentEditor = (adjustment = null) => {
     setEditingAdjustment(adjustment);
@@ -682,6 +761,10 @@ function BonMensuelModal({ client, currentDate, products, clientPrices, comptaTy
   };
 
   const handleSaveAdjustment = async () => {
+    if (!billMonth) {
+      showAlert('Période personnalisée', 'Les ajustements comptables sont disponibles uniquement pour un mois complet.');
+      return;
+    }
     const quantity = Number(adjustmentQuantity.replace(',', '.'));
     const unitPrice = Number(adjustmentPrice.replace(',', '.'));
     if (!adjustmentLabel.trim() || !Number.isFinite(quantity) || quantity <= 0
@@ -692,12 +775,11 @@ function BonMensuelModal({ client, currentDate, products, clientPrices, comptaTy
 
     setSavingAdjustment(true);
     try {
-      const monthStart = `${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, '0')}-01`;
       const payload = {
         client_id: isOrphan ? null : client.id,
         client_uuid_snapshot: isOrphan ? client._orphan_uuid || null : null,
         client_name: clientName,
-        bill_month: monthStart,
+        bill_month: billMonth,
         compta_type: comptaType,
         label: adjustmentLabel.trim(),
         quantity,
@@ -806,7 +888,7 @@ function BonMensuelModal({ client, currentDate, products, clientPrices, comptaTy
           product_nom: it.products?.nom || `Produit #${it.product_id}`,
         })),
       }));
-      await generateMonthlyBonPdf(client, currentDate, enriched, adjustments);
+      await generateMonthlyBonPdf(client, new Date(`${periodStart}T12:00:00`), enriched, adjustments, periodLabel);
     } catch (err) {
       console.error('Erreur export PDF:', err);
     } finally {
@@ -817,7 +899,7 @@ function BonMensuelModal({ client, currentDate, products, clientPrices, comptaTy
   const handleExportExcel = async () => {
     setExportingExcel(true);
     try {
-      exportMonthlyBonExcel(client, monthLabelCap, orders, products, adjustments);
+      exportMonthlyBonExcel(client, periodLabel, orders, products, adjustments);
     } catch (err) {
       console.error('Erreur export Excel:', err);
     } finally {
@@ -837,13 +919,19 @@ function BonMensuelModal({ client, currentDate, products, clientPrices, comptaTy
         })),
       }));
 
-      const pdfBase64 = await generateMonthlyBonPdfBase64(client, currentDate, enriched, adjustments);
+      const pdfBase64 = await generateMonthlyBonPdfBase64(
+        client,
+        new Date(`${periodStart}T12:00:00`),
+        enriched,
+        adjustments,
+        periodLabel
+      );
 
       const { data, error } = await supabase.functions.invoke('send-monthly-bill', {
         body: {
           email: client.email,
           clientName: clientName,
-          monthLabel: monthLabelCap,
+          monthLabel: periodLabel,
           pdfBase64: pdfBase64,
           orders: enriched,
           adjustments,
@@ -870,8 +958,8 @@ function BonMensuelModal({ client, currentDate, products, clientPrices, comptaTy
     <View style={bon.container}>
       <View style={bon.header}>
         <View style={{ flex: 1 }}>
-          <Text style={bon.headerTitle}>Bon mensuel</Text>
-          <Text style={bon.headerSub}>{clientName} · {monthLabelCap}</Text>
+          <Text style={bon.headerTitle}>Bon comptable</Text>
+          <Text style={bon.headerSub}>{clientName} · {periodLabel}</Text>
         </View>
         <TouchableOpacity onPress={onClose} style={bon.closeBtn} activeOpacity={0.7}>
           <Text style={bon.closeText}>✕</Text>
@@ -924,13 +1012,13 @@ function BonMensuelModal({ client, currentDate, products, clientPrices, comptaTy
         <TouchableOpacity
           style={[bon.exportBtn, { backgroundColor: '#455A64' }, loading && { opacity: 0.5 }]}
           onPress={() => openAdjustmentEditor()}
-          disabled={loading}
+          disabled={loading || !billMonth}
           activeOpacity={0.8}
         >
-          <Text style={bon.exportBtnText}>+ Ajustement au bon</Text>
+          <Text style={bon.exportBtnText}>{billMonth ? '+ Ajustement au bon' : 'Ajustements : mois complet'}</Text>
         </TouchableOpacity>
         <View style={bon.totalPill}>
-          <Text style={bon.totalPillLabel}>Total du mois</Text>
+          <Text style={bon.totalPillLabel}>Total période</Text>
           <Text style={bon.totalPillValue}>{n2(totalMois)} € HT</Text>
         </View>
       </View>
@@ -942,7 +1030,7 @@ function BonMensuelModal({ client, currentDate, products, clientPrices, comptaTy
         </View>
       ) : orders.length === 0 && adjustments.length === 0 ? (
         <View style={bon.centered}>
-          <Text style={bon.emptyText}>Aucune commande ni ajustement ce mois-ci.</Text>
+          <Text style={bon.emptyText}>Aucune commande ni ajustement sur cette période.</Text>
         </View>
       ) : (
         <ScrollView style={bon.body} contentContainerStyle={bon.bodyContent} showsVerticalScrollIndicator={false}>
@@ -1112,7 +1200,7 @@ function BonMensuelModal({ client, currentDate, products, clientPrices, comptaTy
             </View>
           )}
           <View style={bon.totalGlobal}>
-            <Text style={bon.totalGlobalLabel}>TOTAL DU MOIS</Text>
+            <Text style={bon.totalGlobalLabel}>TOTAL DE LA PÉRIODE</Text>
             <Text style={bon.totalGlobalValue}>{n2(totalMois)} € HT</Text>
           </View>
           <View style={{ height: spacing.xl }} />
@@ -1222,7 +1310,9 @@ const styles = StyleSheet.create({
     gap: spacing.md,
   },
   headerRow2Mobile: {
-    justifyContent: 'space-between',
+    flexDirection: 'column',
+    alignItems: 'stretch',
+    gap: spacing.sm,
   },
   title: {
     fontSize: fontSizes.xl,
@@ -1271,17 +1361,22 @@ const styles = StyleSheet.create({
     color: colors.textPrimary,
     ...Platform.select({ web: { outlineStyle: 'none' } }),
   },
-  datePicker: {
+  periodPicker: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
     backgroundColor: colors.background,
     borderRadius: borderRadius.md,
     borderWidth: 1,
     borderColor: colors.border,
     padding: 2,
+    gap: 2,
+  },
+  periodPickerMobile: {
+    justifyContent: 'space-between',
   },
   dateBtn: {
-    paddingHorizontal: spacing.md,
+    paddingHorizontal: spacing.sm,
     paddingVertical: spacing.sm,
     ...Platform.select({ web: { cursor: 'pointer' } }),
   },
@@ -1289,14 +1384,35 @@ const styles = StyleSheet.create({
     color: colors.primary,
     fontSize: 14,
   },
-  dateLabelWrap: {
-    minWidth: 90,
-    alignItems: 'center',
-  },
-  dateLabel: {
-    fontSize: 13,
-    fontWeight: '600',
+  periodInput: {
+    width: 88,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: borderRadius.sm,
+    paddingHorizontal: 6,
+    paddingVertical: 7,
+    fontSize: 12,
     color: colors.textPrimary,
+    textAlign: 'center',
+    ...Platform.select({ web: { outlineStyle: 'none' } }),
+  },
+  periodSeparator: {
+    fontSize: 12,
+    color: colors.textPrimary,
+    paddingHorizontal: 2,
+  },
+  periodApplyButton: {
+    backgroundColor: colors.primary,
+    borderRadius: borderRadius.sm,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 8,
+    ...Platform.select({ web: { cursor: 'pointer' } }),
+  },
+  periodApplyText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: colors.white,
   },
   tabsContainer: {
     backgroundColor: colors.surface,

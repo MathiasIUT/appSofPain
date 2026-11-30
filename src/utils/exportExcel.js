@@ -2,8 +2,9 @@ import * as XLSX from 'xlsx';
 import { Platform } from 'react-native';
 import { supabase } from '../config/supabase';
 import {
-  applyAccountingMonthFilter,
-  filterOrdersByAccountingMonth,
+  applyAccountingPeriodFilter,
+  fetchAllRows,
+  filterOrdersByAccountingPeriod,
   getAccountingDate,
 } from './accountingDate';
 
@@ -71,7 +72,7 @@ export function exportComptaExcel(rows, products, monthLabel, livreurs = []) {
   const wb = XLSX.utils.book_new();
   const ws = XLSX.utils.aoa_to_sheet([headers, ...dataRows, totalRow]);
   setColWidths(ws, colWidths);
-  XLSX.utils.book_append_sheet(wb, ws, `Compta ${monthLabel}`);
+  XLSX.utils.book_append_sheet(wb, ws, `Compta ${monthLabel}`.slice(0, 31));
   downloadWb(wb, `comptabilite_${monthLabel.replace(/\s+/g, '_').toLowerCase()}.xlsx`);
 }
 export async function exportClientsExcel() {
@@ -195,11 +196,10 @@ export async function exportOrdersExcel(ids = null) {
   XLSX.utils.book_append_sheet(wb, ws, 'Commandes');
   downloadWb(wb, `commandes_${new Date().toISOString().slice(0, 10)}.xlsx`);
 }
-export async function exportSage50CSV(monthLabel, periodDate = new Date()) {
+export async function exportSage50CSV(periodLabel, startDate, endDate) {
   if (Platform.OS !== 'web') return;
 
-  const monthDate = new Date(periodDate.getFullYear(), periodDate.getMonth(), 1);
-  const query = applyAccountingMonthFilter(
+  const query = applyAccountingPeriodFilter(
     supabase
       .from('orders')
       .select(`
@@ -208,13 +208,14 @@ export async function exportSage50CSV(monthLabel, periodDate = new Date()) {
         client:profiles!client_id(nom_societe, nom, prenom, code_sage)
       `)
       .is('deleted_at', null)
-      .neq('statut', 'annulee'),
-    monthDate
+      .neq('statut', 'annulee')
+      .order('id', { ascending: true }),
+    startDate,
+    endDate
   );
-  const { data, error } = await query;
 
-  if (error) throw error;
-  const orders = filterOrdersByAccountingMonth(data || [], monthDate)
+  const data = await fetchAllRows(query);
+  const orders = filterOrdersByAccountingPeriod(data, startDate, endDate)
     .sort((a, b) => new Date(getAccountingDate(a)) - new Date(getAccountingDate(b)));
 
   const lines = [
@@ -241,7 +242,7 @@ export async function exportSage50CSV(monthLabel, periodDate = new Date()) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `sage50_${monthLabel.replace(/\s+/g, '_').toLowerCase()}.csv`;
+  a.download = `sage50_${periodLabel.replace(/\s+/g, '_').toLowerCase()}.csv`;
   a.click();
   URL.revokeObjectURL(url);
 }
@@ -287,7 +288,7 @@ export function exportMonthlyBonExcel(client, monthLabel, orders, products, adju
     return cells;
   });
 
-  const totalRow = ['TOTAL DU MOIS', ''];
+  const totalRow = ['TOTAL DE LA PÉRIODE', ''];
   products.forEach(p => {
     let totalQty = 0;
     orders.forEach(o => {
